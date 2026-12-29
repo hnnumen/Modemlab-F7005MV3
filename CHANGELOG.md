@@ -1,0 +1,153 @@
+# Changelog
+
+## f7005mv3-port (2026-12-29)
+
+> 基于 `shwhy1998/Modemlab` v0.3.3 移植到中兴 ZXHN F7005MV3（中国移动，HW V3.0，vid=5）。不含刷机工具，首次刷机遵循 `fxfall/ZWRT` 的 `ttl-flash-f7005mv3.md`。
+
+### 变更
+
+- Go 控制台默认设备信息与模拟数据切换为 F7005MV3 / V3.0，默认光口制式为 `xgpon`（移动线路常用），`EquipmentID` 为 `ZXHN F7005MV3`；保留 `10gepon_asym / xgpon / epon / gpon` 四种制式校验。
+- 诊断模拟数据对齐 F7005MV3 板级事实：9 颗绿灯（power / pon / los / usb1 / usb2 / lan1~lan4）、5 分区 MTD（`u-boot 3M` / `others 2M` / `parameter tags 2M` / `kernel 16M` / `ubi 233M`）、光校准 `bob_GN28L96_gpon.bin` 位于 `mtd2`。
+- 新增 `configs/f7005mv3.config` 与 `.github/workflows/build-f7005mv3.yml`，基于 `fxfall/ZWRT` `zte_f7005mv3` 云编译内嵌 Modemlab 的 `initramfs.itb` 与 `squashfs-sysupgrade.bin`；CI 移除刷机工具构建步骤。
+
+## flasher-20261229 (2026-12-29)
+
+> 本次仅更新免拆机刷机工具 `flash-console`（无需更新光猫控制台或重刷固件）。
+
+### 修复
+
+- 修复 `flash-console` 原厂 Telnet 登录握手：账号、密码与命令统一改发标准 `\r\n`，用状态机完整过滤跨包 IAC 与子协商序列。
+- 修复登录后遇到 `Last login:` 欢迎语被宽泛 `"login:"` 规则误判为密码错误的问题；兼容无尾随空格与带 ANSI 颜色码的 Shell 提示符，对非常规提示符自动使用 `echo` 回显探针确认登录。
+- 细分 Telnet 登录失败原因（账号密码被拒绝、连接被光猫断开、等待提示符超时），并在页面日志与提示中输出脱敏后的光猫末尾回显。
+- 将页面状态接口对 `:23` / `:22` 的探活周期降至 5 秒，并在执行刷机步骤期间跳过探活，减少对原厂 `telnetd` 并发连接的干扰。
+
+## v0.3.3 (2026-12-29)
+
+> 本次仅更新控制台。F7005TV3 用户可在「系统维护 → 固件与热更新」上传 `modemlab-linux-arm64`，无需重刷固件。
+
+### 修复
+
+- 统一页面与备份导入的桥接校验，管理网桥固定为 `br-lan`，网口限 LAN1 至 LAN4，光口仅在 VLAN 模式下允许附加组播 VLAN。拦截映射到同一 UCI 配置段的桥名，防止覆盖已有配置。
+- 清除旧网桥成员、MTU、MAC 或 NTP 服务器列表失败时停止提交，避免新旧配置混用。光口认证和 MAC 写入报错时隐藏敏感值。
+- 桥接或配置导入失败时，一并恢复 IPTV 开机链接和 `/etc/sysupgrade.conf`，兼容旧版 S95 与现行 S99 链接。
+- 修复导入备份时 NTP 已禁用且服务器列表为空却仍保持启用的问题。旧备份缺少 NTP 配置时保留设备原设置。
+
+## v0.3.2 (2026-12-29)
+
+> 本版本为纯控制台更新，固件底座无需重编；现网 F7005TV3 可直接在「系统维护 → 固件与热更新」上传 `modemlab-linux-arm64` 无重启热更新。
+
+### 新增
+
+- 后端新增 2 秒周期、15 分钟容量的服务端流量环形缓冲与 `GET /api/v1/traffic` 接口，总览页挂载、切换后台标签页或断线重连后自动补齐历史曲线，彻底消除趋势图断点。
+
+### 修改
+
+- 简化全站配置写入交互：普通设置统一改为「保存并应用」，取消预览弹窗、还原按钮与 60 秒二次确认，写入或重载失败时自动恢复原配置；保留备份导入、刷机与恢复出厂的显式确认。
+- 将「管理网络」独立移至「系统维护」首项（仅保留管理 IP、掩码与可选网关），将无标签直通两开关并入「通道转发 → 业务通道」（旧 `#bridge/offload` 自动跳转），PPU 硬件槽位与自检集中保留在「诊断与日志」。
+- 优化界面排版与交互细节：全站表格列头与内容统一居中，简化物理网口列表与紧凑 PHY 设置弹窗，重绘 SC/APC 光口与侧视卡扣 RJ45 图标，平滑流量趋势曲线并持久化时间窗，收紧侧边栏与抽屉滚动条。
+- 面板指示灯表格的 LAN1–4 改为直接取总览真实链路状态（避免采样闪烁亮度导致状态跳变）。
+
+### 移除
+
+- 移除顶部「网络」冗余页签与管理白名单 ACL 功能（保留 IPTV 组播防回流所需的 nftables 规则）。
+
+### 修复
+
+- 修复光口运维操作（重新注册 / 校准 BOSA / 重初始化）调用不存在的 `/usr/sbin/zte-pon-mgr` 报错，改为调用真机 `/usr/sbin/zte-ponctl`（`reregister` / `recalibrate` / `reinit`）。
+- 修复 CPU 调频策略写入错误 UCI 键名 `cpufreq.global.governor` 导致重启后策略失效的问题，对齐实机 `/etc/init.d/cpufreq` 使用的 `cpufreq.cpufreq.governor0`。
+- 修复 GPON / XG-PON 的 PLOAM 密码 UCI 键名与上游 `zte-pon-tools` 不一致的问题，改为写入 `pon.main.registration_id`（读取兼容 `regid` 与旧键）。
+- 修复 `lan1`（2.5G 口）在 ZWRT 精简 `ethtool --show-eee` 输出下无法识别 EEE 状态的问题，并识别 `Supported pause frame use: No` 能力标志，对 `npu` 驱动不支持的流控开关在前端自动置灰、后端明确拦截。
+- 修复面板熄灯模式关闭后未受 `/etc/config/system` 托管的电源灯与 PON 灯无法恢复亮起的问题。
+- 修复明文 HTTP（如 `192.168.1.1`）下浏览器的剪贴板复制失败问题，补充降级复制兜底。
+
+## v0.3.1 (2026-12-27)
+
+### 修改
+
+- **PHY 与管理白名单接入 60 秒防断联回滚**：`POST /api/v1/ports/phy` 与 `POST /api/v1/system/acl` 共用确认窗口与运行态快照；管理白名单改用 nftables 原子替换专用表，确认后写入 UCI 并在控制台启动监听前自动恢复，SSH 端口变更或回滚时同步受保护端口。
+- **扩展接口默认预览与精细化写入**：`/api/v1/{ports/phy,system/acl,system/hardware}` 仅在显式传入 `dry_run: false` 时执行写入；PHY 仅下发实际变更参数，保留非对称流控（如仅 RX 开启）并在写后回读，失败自动恢复。
+- **前端交互与移动端体验优化**：全局搜索（`Ctrl+K`）支持按关键词（如「白名单」「NTP」）直达具体子页签并支持键盘导航；配置变更预览改为人类可读摘要与脱敏展示（原始执行计划可展开复制）；移动端网口/通道表改为自适应卡片布局并固定「调整」入口，二级多页签（含诊断 7 页签）改为紧凑换行布局；窄屏总览页新增光口摘要条，详情抽屉补充快捷跳转并重绘拓扑图 RJ45 水晶头图标。
+
+### 修复
+
+- 修复自动协商关闭（强制锁速）时的状态误判，以及 EEE/流控 `ethtool` 执行错误被静默忽略的问题。
+- 修复真机 `zte-ponctl status-json` 返回字符串 `"1"`/`"0"` 导致「发送使能」「光信号丢失」「业务就绪」显示为 `—`（及误染告警色）的问题。
+- 修复子页签切换丢失草稿、取消跳转后地址栏丢失子页签、网口读取失败误显示零错包、面板熄灯说明与真机 6 颗 LED 节点不符，以及「访问与安全」「系统维护」切子页签时加载框闪烁抽搐的问题。
+
+## v0.3.0 (2026-12-27)
+
+### 新增
+
+- 基于 React + TypeScript + Tailwind CSS + shadcn/ui 全面重构 Web 控制台，采用 UniFi Console 风格布局（图标窄轨、常驻设备栏、动态二层转发拓扑、实时流量趋势与端口详情抽屉，支持浅色/深色主题与 `Ctrl+K` 全局检索）。
+- **诊断与日志**页拆分为 7 个全宽分页（光链路趋势 / ONU 协议 / 控制报文抓包 / PPU 硬件转发 / 网口与链路 / IPTV 组播 / 系统日志），统一收口 PPU 硬件自检入口并重构自检结果卡片排版。
+- 新增光口详情（`zte-ponctl status-json`）、端口 PHY 协商/EEE/流控管理、硬件指示灯与 CPU 调频策略、管理口 IPv4 白名单 ACL 及在线 PPU 硬件自检（`zwrt-ppu-selftest`）接口与页面。
+- 支持复合 Hash 子页签路由（`#page/subtab`），刷新浏览器不再跳回默认首页或首个子页签。
+
+### 安全与加固
+
+- 校验并收敛管理口端口与 ACL IPv4 CIDR 输入，拦截 nftables 规则注入并在首次写入前自动初始化 `/etc/config/modemlab`。
+- 全站 HTTP 响应补充 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY` 与 `Referrer-Policy: same-origin` 安全头；会话 Cookie 依据请求协议自动设置 `Secure` 标志。
+- 补齐桥接 MTU（`576..9000`）、6 字节 MAC 地址与管理口 DNS 的前后端联动校验；区分固件/热更新上传超限（413）与格式错误（400）并确保 multipart 流正确关闭。
+
+### 修复
+
+- 修复 `zwrt-ppu-selftest --all --json` 在 ZWRT 25.12 真机下的解析适配，以及将 PPU 微码地址 `ovf_pc` 误判为硬件槽位满或溢出的前端误报。
+- 修复网络活动曲线因短采样间隔或后台切页造成的断点与归零尖刺，修复抽屉打开时双滚动条问题，同步更新浏览器页签图标为新版五柱波形 Mark。
+- 修复 Dropbear SSH `Interface` 读写对齐与 `idle_timeout` / `gateway_ports` 持久化；将 `modemlab` 正常启动日志改写至 `stdout`，避免 `procd` 误标为 `daemon.err`。
+
+## v0.2.1 (2026-12-26)
+
+### 修改
+
+- 配置变更期间暂停重启、恢复出厂设置、固件刷写和控制台热更新。维护任务开始后也会阻止新配置写入。
+- 桥接配置和整包导入在网络重载成功后开始 60 秒确认倒计时。控制台显示生效、待确认、回滚和失败重试状态。
+
+### 修复
+
+- 备份读取异常或存在未提交的 UCI 变更时中止写入。恢复失败保留快照，允许重试回滚。
+- 网络重载失败时自动回滚，拒绝提前确认和空令牌确认。
+- 拦截同一通道及跨通道的光口单播、组播 VLAN 冲突。
+- 修复 LAN 与光口 VLAN 不同时回读错误，以及裸光口与组播并用时的配置丢失。
+- 校验 SSH 公钥编码、类型与字段结构，拦截损坏或截断的公钥。
+
+## v0.2.0 (2026-12-25)
+
+### 新增
+
+- 通道转发支持 F7005TV3 全部 4 个物理网口（`LAN1 2.5G` + `LAN2~LAN4 1G`）自由勾选分配（兼容单线复用与拆口直插），并在前后端自动拦截同物理口重复占用或同 VLAN / 双裸口冲突及光口入站冲突。
+- 总览页物理网口栏扩展为 `PON` + `LAN1~LAN4` 四网口展示，并汇总所有活跃 LAN 物理口吞吐速率。
+- 新增单二进制热更新接口 `POST /api/v1/system/self-update`、`--version` 参数与「系统维护」控制台热更新卡片（鉴权 + 只读/并发锁 + ELF64 AArch64 校验 + `--version` 试跑 + 原子替换 + 自动重启，光猫不重启零断网），并在 CI 与 Release 产物中附带 `modemlab-linux-arm64`。
+
+### 修复
+
+- 总览页「物理接口状态」改为紧凑单行 5 口布局（PON + LAN1~LAN4，窄屏自动换行），修复 4 网口卡片底部裁切问题并补充完整状态悬停提示。
+- 通道转发「二层转发拓扑预览」与 README 改为动态适配单口 VLAN 复用与多口分流直插，移除硬编码单口复用描述。
+- 修复 TestTimeoutAutoRollback 在 race 检测下未等待 zte-pond 重启完成的时序抖动。
+
+## v0.1.0 (2026-12-25)
+
+### 新增
+
+- 面向 ZTE ZXHN F7005TV3 的单二进制 Go Web 控制台（内嵌原生前端，6 页签与桌面端 `64px` 可收起图标侧边栏）。
+- 总览页提供实时光衰与 BOSA 指标、PPU 硬件卸载槽位、`lan1` 2.5G 硬件吞吐曲线及设备时间/时区显示。
+- 光口认证（4 制式切换、空字段防覆盖）与通用二层通道转发（`proto='none'` `interface` 同步、组播防回流、`iptv-mcast-iso` 自启与 `/etc/sysupgrade.conf` 登记）。
+- 60 秒防断联自动回滚状态机，覆盖 `network`、`pon`、`system`、`dropbear`、`authorized_keys`、`iptv-mcast-iso` 与 `npu_pon` sysfs；变更管理 IP 时异步延迟重载并引导跳转新地址。
+- 轻量会话鉴权（兼容 `/etc/shadow` `$1$`/`$5$`/`$6$`、登录防爆破限流、主动登出）、管理员改密与空密码引导、Dropbear SSH 访问策略与公钥管理（无公钥禁止关闭密码登录）。
+- 固件流式上传与 `sysupgrade -T` 校验（并发互斥、64 MB 上限）、JSON 配置导出与一键事务恢复（含 SSH 配置）、恢复出厂设置（`RESET` 二次确认）及 1 MB JSON 请求体上限保护。
+- 诊断与日志 4 标签结构化可读视图（光口驱动、PPU 卸载表、网口链路去噪排序、分级 `logread` 筛选）、缩进原始输出切换与一键脱敏复制。
+- Phase 2 纯桥接精简固件叠加层（`init.d/modemlab` 接管 `:80` 并启用 `procd` 守护、`99-modemlab-pure-bridge` 首启防失联初始化、`keep.d/modemlab` 升级保留配置）。
+- 脱敏免拆机刷机工具集 `tools/flasher/`（`flash-console`、`mtd-env-tool`、`gen-env`）与 GitHub Actions `dev`/PR 校验及 `ccache` 加速构建工作流。
+
+### 移除
+
+- Phase 2 精简纯桥接固件移除路由与冗余 Web 组件（`LuCI`、`uhttpd`、`rpcd`、`firewall4`、`dnsmasq`、`odhcpd`、`odhcp6c`、`ppp`、`default-settings`）。
+
+### 修改
+
+- 统一重绘 Modemlab 品牌 Logo（浏览器标签页 favicon 与侧边栏统一为蓝渐变圆角 + 几何 M 桥接 + 冰蓝光节点），并补充无 VLAN 硬件直通文案说明。
+
+### 修复
+
+- 修复 `zx279133-l2br` 的 `mode=local`（`pon=-`）本地桥槽位被误判为「PPU 直通」的问题，确保仅真实 PON 硬件卸载槽位点亮直通标记。
+- `keep.d/modemlab` 补齐 `/etc/rc.d/S99iptv-mcast-iso` 与 `/etc/rc.d/S95iptv-mcast-iso`，避免 `sysupgrade` 升级后的首次启动漏跑 `iptv-mcast-iso` 与 `l2br_epon_untagged=Y`。
+- 修复刷机前审计发现的多项稳定性与安全问题（`iptv-mcast-iso` `brport` 有界等待与原子 `nft -f -`、`dropbear` 重载隔离、`fwBusy` 全链路互斥与回滚清理）。

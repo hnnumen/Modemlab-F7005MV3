@@ -1,0 +1,339 @@
+name: Build ZWRT + Modemlab for ZTE F7005MV3
+
+on:
+  push:
+    branches: [f7005mv3-modemlab]
+    paths:
+      - '.github/workflows/build-f7005mv3.yml'
+      - 'configs/**'
+      - 'firmware/**'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'frontend/**'
+      - 'web/**'
+      - 'go.mod'
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Upstream fxfall/ZWRT branch'
+        required: false
+        default: 'next'
+      publish_release:
+        description: 'Publish GitHub Release (only allowed on main)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: file_macro,locale,time_macros
+      CCACHE_MAXSIZE: 4G
+
+    steps:
+      - name: Checkout Modemlab-F7005MV3
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '>=22.13.0 <23'
+
+      - name: Verify and build Modemlab console binary
+        run: |
+          npm ci --prefix frontend
+          npm run build --prefix frontend
+          go vet ./...
+          go test -count=1 ./...
+          mkdir -p modemlab_bin
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o modemlab_bin/modemlab ./cmd/modemlab
+          cp modemlab_bin/modemlab modemlab_bin/modemlab-linux-arm64
+          ls -lh modemlab_bin/
+
+      - name: Free disk space on runner
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install ZWRT build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler fastjar flex gawk gettext \
+            gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool \
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev libz-dev lld llvm lrzsz msmtp ninja-build p7zip p7zip-full \
+            patch pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
+            upx-ucl unzip wget xmlto xxd zlib1g-dev zstd
+
+      - name: Clone fxfall/ZWRT
+        env:
+          UPSTREAM_BRANCH: ${{ github.event.inputs.branch || 'next' }}
+        run: |
+          git clone --depth=1 -b "$UPSTREAM_BRANCH" https://github.com/fxfall/ZWRT.git zwrt
+          cd zwrt
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          COMMIT_DATE=$(git log -1 --format=%cs)
+          COMMIT_MSG=$(git log -1 --format=%s)
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+          echo "COMMIT_DATE=$COMMIT_DATE" >> "$GITHUB_ENV"
+          echo "COMMIT_MSG=$COMMIT_MSG" >> "$GITHUB_ENV"
+          echo "UPSTREAM_BRANCH=$UPSTREAM_BRANCH" >> "$GITHUB_ENV"
+          echo "Upstream: $UPSTREAM_BRANCH @ $SHORT_SHA ($COMMIT_DATE) - $COMMIT_MSG"
+
+      - name: Restore ccache and dl cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            zwrt/.ccache
+            zwrt/dl
+          key: zwrt-f7005mv3-${{ env.UPSTREAM_BRANCH }}-${{ github.run_id }}
+          restore-keys: |
+            zwrt-f7005mv3-${{ env.UPSTREAM_BRANCH }}-
+            zwrt-f7005mv3-
+
+      - name: Update and install feeds
+        working-directory: zwrt
+        run: |
+          for attempt in 1 2 3; do
+            if ./scripts/feeds update -a; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "ERROR: feeds update failed after 3 attempts" >&2
+              exit 1
+            fi
+            sleep 15
+          done
+          ./scripts/feeds install -a
+
+      - name: Inject Modemlab overlay and strip router packages
+        run: |
+          mkdir -p \
+            zwrt/files/usr/bin \
+            zwrt/files/etc/init.d \
+            zwrt/files/etc/uci-defaults \
+            zwrt/files/lib/upgrade/keep.d
+
+          cp modemlab_bin/modemlab zwrt/files/usr/bin/modemlab
+          chmod 0755 zwrt/files/usr/bin/modemlab
+
+          tr -d '\r' < firmware/files/etc/init.d/modemlab > zwrt/files/etc/init.d/modemlab
+          tr -d '\r' < firmware/files/etc/uci-defaults/99-modemlab-pure-bridge > zwrt/files/etc/uci-defaults/99-modemlab-pure-bridge
+          tr -d '\r' < firmware/files/lib/upgrade/keep.d/modemlab > zwrt/files/lib/upgrade/keep.d/modemlab
+
+          chmod 0755 zwrt/files/etc/init.d/modemlab zwrt/files/etc/uci-defaults/99-modemlab-pure-bridge
+          chmod 0644 zwrt/files/lib/upgrade/keep.d/modemlab
+
+          sh -n zwrt/files/etc/init.d/modemlab
+          sh -n zwrt/files/etc/uci-defaults/99-modemlab-pure-bridge
+
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          pattern = re.compile(r'^(luci.*|uhttpd.*|rpcd.*|firewall4|dnsmasq.*|odhcp6c|odhcpd.*|ppp|ppp-mod-pppoe|default-settings.*)$')
+          targets = [
+              pathlib.Path('zwrt/target/linux/zte/image/pon-onus.mk'),
+              pathlib.Path('zwrt/target/linux/zte/zx279133/target.mk'),
+              pathlib.Path('zwrt/include/target.mk'),
+          ]
+
+          for path in targets:
+              if not path.is_file():
+                  print(f'ERROR: missing expected Makefile: {path}', file=sys.stderr)
+                  sys.exit(1)
+              lines = path.read_text(encoding='utf-8').splitlines(keepends=True)
+              out = []
+              removed = []
+
+              for raw in lines:
+                  nl = '\n' if raw.endswith('\n') else ''
+                  body = raw[:-1] if nl else raw
+                  stripped = body.lstrip()
+                  if stripped.startswith('#'):
+                      out.append(raw)
+                      continue
+
+                  cont = body.rstrip().endswith('\\')
+                  code = body.rstrip()[:-1] if cont else body
+                  indent_len = len(code) - len(code.lstrip(' \t'))
+                  indent = code[:indent_len]
+                  rest = code[indent_len:]
+
+                  m_assign = re.match(r'^([A-Za-z0-9_.-]+\s*(?::=|\+=|\?=|=)\s*)(.*)$', rest)
+                  if m_assign:
+                      prefix = m_assign.group(1)
+                      tokens = m_assign.group(2).split()
+                  else:
+                      prefix = ''
+                      tokens = rest.split()
+
+                  kept = []
+                  line_removed = False
+                  for tok in tokens:
+                      if pattern.match(tok):
+                          removed.append(tok)
+                          line_removed = True
+                      else:
+                          kept.append(tok)
+
+                  if not line_removed:
+                      out.append(raw)
+                      continue
+
+                  if kept or prefix:
+                      rebuilt = indent + prefix + ' '.join(kept)
+                      if cont:
+                          rebuilt = rebuilt.rstrip() + ' \\'
+                      out.append(rebuilt + nl)
+                  else:
+                      if not cont:
+                          for idx in range(len(out) - 1, -1, -1):
+                              prev_nl = '\n' if out[idx].endswith('\n') else ''
+                              prev_body = out[idx][:-1] if prev_nl else out[idx]
+                              if prev_body.strip() == '' or prev_body.lstrip().startswith('#'):
+                                  break
+                              if prev_body.rstrip().endswith('\\'):
+                                  out[idx] = prev_body.rstrip()[:-1].rstrip() + prev_nl
+                              break
+
+              for idx, line in enumerate(out):
+                  b = line.rstrip('\n')
+                  if b.lstrip().startswith('#'):
+                      continue
+                  if b.rstrip().endswith('\\'):
+                      nxt = out[idx + 1].rstrip('\n') if idx + 1 < len(out) else ''
+                      if nxt.strip() == '':
+                          print(f'ERROR: dangling line continuation in {path}:{idx + 1}: {b!r}', file=sys.stderr)
+                          sys.exit(1)
+
+              path.write_text(''.join(out), encoding='utf-8')
+              print(f'{path}: removed {len(removed)} token(s): {removed}')
+          PY
+
+      - name: Configure zte_f7005mv3
+        working-directory: zwrt
+        run: |
+          cp ../configs/f7005mv3.config .config
+          make defconfig
+
+          echo "Checking target device and forbidden/required packages..."
+          grep -qxF 'CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y' .config || {
+            echo "ERROR: zte_f7005mv3 device not selected!" >&2
+            exit 1
+          }
+          if grep -E '^CONFIG_PACKAGE_(luci|uhttpd|rpcd|firewall4|dnsmasq|odhcpd|odhcp6c|ppp|default-settings)(-[a-zA-Z0-9-]+)?=(y|m)$' .config; then
+            echo "ERROR: Forbidden router/LuCI package enabled in .config!" >&2
+            exit 1
+          fi
+          for req in \
+            CONFIG_CCACHE=y \
+            CONFIG_PACKAGE_dropbear=y \
+            CONFIG_PACKAGE_nftables-json=y \
+            CONFIG_PACKAGE_kmod-nft-core=y \
+            CONFIG_PACKAGE_ip-full=y \
+            CONFIG_PACKAGE_ip-bridge=y \
+            CONFIG_PACKAGE_zte-pon-tools=y \
+            CONFIG_PACKAGE_kmod-zte-npu-pon=y \
+            CONFIG_PACKAGE_kmod-zte-direct-ge=y \
+            CONFIG_PACKAGE_ethtool-full=y; do
+            if ! grep -qxF "$req" .config; then
+              echo "ERROR: Missing required config line: $req" >&2
+              exit 1
+            fi
+          done
+          grep -E 'CONFIG_TARGET_zte|f7005mv3|CONFIG_CCACHE|CONFIG_PACKAGE_(dropbear|nftables-json|kmod-nft-core|ip-full|ip-bridge|zte-pon-tools|kmod-zte-npu-pon|kmod-zte-direct-ge|ethtool)=' .config || true
+
+      - name: Download source packages
+        working-directory: zwrt
+        run: |
+          make download -j$(nproc) || make download -j1 V=s
+          find dl -size -1024c -exec ls -l {} \; -exec rm -f {} \;
+
+      - name: Compile firmware
+        working-directory: zwrt
+        run: |
+          echo "CPU cores: $(nproc)"
+          CCACHE_DIR="$PWD/.ccache" ccache -z || true
+          make -j$(nproc) || make -j1 V=s
+          echo "===== ccache stats ====="
+          CCACHE_DIR="$PWD/.ccache" ccache -s || true
+
+      - name: Stage release files
+        run: |
+          mkdir -p release_out
+          TARGET_DIR="zwrt/bin/targets/zte/zx279133"
+          ls -la "$TARGET_DIR"
+          cp "$TARGET_DIR"/*f7005mv3*initramfs*.itb release_out/ || { echo "ERROR: initramfs.itb missing" >&2; exit 1; }
+          cp "$TARGET_DIR"/*f7005mv3*sysupgrade*.bin release_out/ || { echo "ERROR: sysupgrade.bin missing" >&2; exit 1; }
+          cp "$TARGET_DIR"/*f7005mv3*initramfs*.itb release_out/test.itb
+          cp modemlab_bin/modemlab-linux-arm64 release_out/
+          cd release_out
+          sha256sum * > sha256sums.txt
+          ls -lh
+          cat sha256sums.txt
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-f7005mv3-${{ env.SHORT_SHA }}
+          path: release_out/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main' && inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BUILD_DATE=$(date -u +%Y%m%d)
+          TAG="f7005mv3-${BUILD_DATE}-${SHORT_SHA}"
+          NOTES=$(cat <<EOF
+          Built from [fxfall/ZWRT](https://github.com/fxfall/ZWRT) branch \`${UPSTREAM_BRANCH}\` @ \`${SHORT_SHA}\` (${COMMIT_DATE}).
+
+          - Upstream commit: ${COMMIT_MSG}
+          - Target profile: \`zte_f7005mv3\` (ZTE ZXHN F7005MV3, HW V3.0, vid=5, 249 MiB UBI layout)
+          - Mode: Slim pure-bridge firmware with embedded \`Modemlab\` (\`:80\`) and \`dropbear\`
+          - Stripped packages: \`LuCI\`, \`uhttpd\`, \`rpcd\`, \`firewall4\`, \`dnsmasq\`, \`odhcpd\`, \`ppp\`
+
+          ### 首次刷机（TTL + TFTP，详见 fxfall/ZWRT docs/flashing/ttl-flash-f7005mv3.md）
+          1. 完整备份原厂 \`mtd0 u-boot\` / \`mtd1 others\` / \`mtd2 parameter tags\`（含 \`bob_GN28L96_gpon.bin\` 光校准与 SN/MAC/LOID）。
+          2. U-Boot 中 TFTP 加载 \`test.itb\` 并启动：\`tftpboot 0x88000000 test.itb; bootm 0x88000000#config-1\`。
+          3. 内存版中 \`ubidetach -m 4; ubiformat /dev/mtd4 -y\`，再刷入 \`*f7005mv3*sysupgrade*.bin\`。
+          4. 重启时打断进 U-Boot，设置并保存 249 MiB 分区环境变量：
+             \`setenv mtdparts 'mtdparts=spi-nand0:256m@0x0(whole flash),3m@0x0(u-boot),2m@0x300000(others),2m@0x500000(parameter tags),16m@0x700000(kernel),233m@0x1700000(ubi)'\`
+             \`setenv bootcmd 'mtd read kernel 0x88000000; bootm 0x88000000#config-1'\`
+             \`saveenv; reset\`
+
+          > **严禁**刷入 F7005TV3 固件或使用 TV3 的刷机工具/env_final.bin。
+
+          ### SHA256
+          \`\`\`text
+          $(cat release_out/sha256sums.txt)
+          \`\`\`
+          EOF
+          )
+          gh release create "$TAG" release_out/* \
+            --repo "${{ github.repository }}" \
+            --title "ZWRT F7005MV3 + Modemlab (${BUILD_DATE} / ${SHORT_SHA})" \
+            --notes "$NOTES" || \
+          gh release upload "$TAG" release_out/* --repo "${{ github.repository }}" --clobber

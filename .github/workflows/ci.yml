@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main, f7005mv3-modemlab]
+  pull_request:
+    branches: [dev, main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect code changes
+        id: changes
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only "$BASE" HEAD)
+          if [ -z "$CHANGED" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          NON_DOC=$(printf '%s\n' "$CHANGED" | grep -Ev '(^|/)[^/]+\.md$|^LICENSE$' || true)
+          if [ -n "$NON_DOC" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Docs-only change detected; skipping build and tests."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Go
+        if: steps.changes.outputs.code == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node.js
+        if: steps.changes.outputs.code == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '>=22.13.0 <23'
+
+      - name: Type-check and build console
+        if: steps.changes.outputs.code == 'true'
+        run: |
+          npm ci --prefix frontend
+          npm run build --prefix frontend
+
+      - name: Validate firmware overlay scripts
+        if: steps.changes.outputs.code == 'true'
+        run: |
+          for f in \
+            firmware/files/etc/init.d/modemlab \
+            firmware/files/etc/uci-defaults/99-modemlab-pure-bridge; do
+            test -f "$f"
+            if LC_ALL=C grep -q $'\r' "$f"; then
+              echo "CR byte found in $f" >&2
+              exit 1
+            fi
+            sh -n "$f"
+          done
+          test -s firmware/files/lib/upgrade/keep.d/modemlab
+          if LC_ALL=C grep -q $'\r' firmware/files/lib/upgrade/keep.d/modemlab; then
+            echo "CR byte found in firmware/files/lib/upgrade/keep.d/modemlab" >&2
+            exit 1
+          fi
+
+      - name: Run go vet
+        if: steps.changes.outputs.code == 'true'
+        run: go vet ./...
+
+      - name: Run tests with race detector
+        if: steps.changes.outputs.code == 'true'
+        run: go test -race -count=1 ./...
+
+      - name: Build Modemlab console binary (F7005MV3)
+        if: steps.changes.outputs.code == 'true'
+        run: |
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/modemlab-linux-arm64 ./cmd/modemlab
+          ls -lh dist/
+
+      - name: Upload Modemlab binary artifact
+        if: steps.changes.outputs.code == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/upload-artifact@v4
+        with:
+          name: modemlab-linux-arm64
+          path: dist/modemlab-linux-arm64
+          retention-days: 14
