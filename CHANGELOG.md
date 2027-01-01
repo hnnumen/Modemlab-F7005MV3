@@ -1,14 +1,57 @@
 # Changelog
 
-## f7005mv3-port (2026-12-29)
+## f7005mv3-v0.3.4 (2027-01-01)
 
-> 基于 `shwhy1998/Modemlab` v0.3.3 移植到中兴 ZXHN F7005MV3（中国移动，HW V3.0，vid=5）。不含刷机工具，首次刷机遵循 `fxfall/ZWRT` 的 `ttl-flash-f7005mv3.md`。
+> 同步上游 `shwhy1998/Modemlab` v0.3.4 控制台与 `fxfall/ZWRT` `master` 分支（原 `next` 分支已移除）。
 
 ### 变更
 
-- Go 控制台默认设备信息与模拟数据切换为 F7005MV3 / V3.0，默认光口制式为 `xgpon`（移动线路常用），`EquipmentID` 为 `ZXHN F7005MV3`；保留 `10gepon_asym / xgpon / epon / gpon` 四种制式校验。
-- 诊断模拟数据对齐 F7005MV3 板级事实：9 颗绿灯（power / pon / los / usb1 / usb2 / lan1~lan4）、5 分区 MTD（`u-boot 3M` / `others 2M` / `parameter tags 2M` / `kernel 16M` / `ubi 233M`）、光校准 `bob_GN28L96_gpon.bin` 位于 `mtd2`。
-- 新增 `configs/f7005mv3.config` 与 `.github/workflows/build-f7005mv3.yml`，基于 `fxfall/ZWRT` `zte_f7005mv3` 云编译内嵌 Modemlab 的 `initramfs.itb` 与 `squashfs-sysupgrade.bin`；CI 移除刷机工具构建步骤。
+- 合并上游 v0.3.4：配置持久化 `/etc/config/modemlab`、`/etc/config/cpufreq` 纳入 `keep.d`，PHY/回滚/固件校验与前端多项修复；保留 F7005MV3 板级适配与回归测试。
+- 构建工作流上游分支默认值由 `next` 改为 `master`（`zte_f7005mv3` profile 在 master 仍存在且分区布局不变）。
+
+## v0.3.4 (2026-12-31)
+
+> 本次仅更新控制台。F7005TV3 用户可在「系统维护 → 固件与热更新」上传 `modemlab-linux-arm64`，无需重刷固件。
+
+### 新增
+
+- 支持将物理网口 PHY 配置（自动协商、速率、EEE、流控）持久化至 `/etc/config/modemlab`，并在光猫开机启动时自动恢复已保存的面板熄灯模式与网口 PHY 参数。
+- 配置备份导出与导入新增硬件设置（CPU 调频与面板熄灯）及网口 PHY 参数，向下兼容旧版备份。
+
+### 修改
+
+- 在「通道转发 → 物理网口与 PHY」补充修改参数可能触发网口短时重连及自动/手动刷新说明；在「系统维护 → 硬件与电源」明确熄灯模式仅跳过含 `LOS` 的指示灯且重启后保持；更新「时间与备份」的备份范围说明。
+
+### 修复
+
+- 为固件镜像校验（`sysupgrade -T`）增加 30 秒超时与子进程终止保护，避免校验卡死长期占用固件操作锁。
+- 将 `/etc/config/modemlab` 与 `/etc/config/cpufreq` 纳入升级保留清单及整包配置导入的自动回滚快照，补齐新建配置回滚时的未提交 UCI 清理、`/etc/init.d/cpufreq` 重载与运行时硬件/PHY 状态重放。
+- 将 CPU 调频策略的内核可用性校验（`scaling_available_governors`）前移至预览阶段，硬件页与配置导入在落盘前即拦截内核不支持的策略；写入 `scaling_governor` 后若后续 UCI 提交失败自动回退原值。
+
+## flasher-20261230 (2026-12-30)
+
+> 本次为免拆机刷机工具套件独立发版（含 `flash-console-windows-amd64.exe` 与 `mtd-env-tool-linux-arm64`），无需更新光猫控制台或重刷固件。
+
+### 修改
+
+- 刷机工具套件与整机固件解耦：后续 `f7005tv3-*` 固件构建不再打包携带 `flash-console` 与 `mtd-env-tool`（并补加 `--latest=false` 避免覆盖控制台 `Latest` 标签），统一通过 `flasher-*` 独立 Release 分发完整刷机套件。
+
+### 修复
+
+- 修复 Windows 管理员平铺目录运行 `flash-console` 时工作目录误落 `C:\Windows\System32` 的问题，扩展可执行文件同目录工具/固件探测并忽略 `go run` 临时目录。
+- 调整步骤 3 执行顺序为「核对 `/proc/mtd` → 上传 `/tmp/sysupgrade.bin` → 校验 SHA256 → `sysupgrade -T` 预检 → 格式化 `mtd7` → `sysupgrade -n`」，避免上传或校验失败前提前清空 `ubi` 分区，并停止忽略 `sysupgrade -n` 失败错误。
+- 修复 `flash-console` 内置 TFTP 的 `tftpActive` 并发读写竞态、补齐 RRQ/WRQ 对端 TID 校验与重复 ACK 防重传，并修复 0 字节文件进度除零。
+- 为本地 POST 接口增加同源 `Origin` 校验（跨站返回 `403`）；刷机页面新增 `mtd_env_tool` 状态卡、固件分项缺失提示、任务执行中按钮禁用锁、无打断日志滚动及步骤 4 纯桥接无 DHCP / 空密码 / 网页热更新说明。
+
+## flasher-20261229-r2 (2026-12-29)
+
+> 本次仅更新免拆机刷机工具 `flash-console`（无需更新光猫控制台或重刷固件）。
+
+### 修复
+
+- 修复步骤 1 校验 `mtd_env_tool` 时误将 `fileDigests` 的 SHA256 返回值当成 MD5 比对，导致必然报「mtd_env_tool MD5 不匹配」的问题，并在失败日志中打印本地期望 MD5 便于核对。
+- 加固步骤 0 原厂备份保护：本地已存在合法 `backup/env_stock.bin` 时保留原文件不覆盖，并拒绝将已修改为 ZWRT 的 env 作为首次原厂备份写入。
+- 为步骤 3 `sysupgrade.bin` SSH 上传补齐 `BatchMode=yes` 与 `ConnectTimeout=8`，与命令执行保持一致。
 
 ## flasher-20261229 (2026-12-29)
 
