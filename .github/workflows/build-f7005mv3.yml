@@ -153,6 +153,7 @@ jobs:
 
           pattern = re.compile(r'^(luci.*|uhttpd.*|rpcd.*|firewall4|dnsmasq.*|odhcp6c|odhcpd.*|ppp|ppp-mod-pppoe|default-settings.*)$')
           targets = [
+              pathlib.Path('zwrt/target/linux/zte/Makefile'),
               pathlib.Path('zwrt/target/linux/zte/image/pon-onus.mk'),
               pathlib.Path('zwrt/target/linux/zte/zx279133/target.mk'),
               pathlib.Path('zwrt/include/target.mk'),
